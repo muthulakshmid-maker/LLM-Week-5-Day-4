@@ -9,10 +9,15 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from database import get_db
-from dependencies import get_settings
+from dependencies import get_settings, verify_api_key
 from llm_client import get_llm_client
 
 app = FastAPI(title="Gemini Chat API")
+
+
+@app.get("/health")
+async def health():
+    return {"status": "healthy"}
 
 
 app.add_middleware(
@@ -66,7 +71,10 @@ SESSIONS = {"session123": "Arun"}
 
 
 @app.get("/sessions/{session_id}")
-async def get_session(session_id: str):
+async def get_session(
+    session_id: str,
+    user: Annotated[dict, Depends(verify_api_key)],
+):
     if session_id not in SESSIONS:
         raise HTTPException(
             status_code=404,
@@ -76,6 +84,7 @@ async def get_session(session_id: str):
     return {
         "session_id": session_id,
         "user": SESSIONS[session_id],
+        "authenticated_user": user["username"],
     }
 
 
@@ -85,6 +94,7 @@ async def chat(
     client: Annotated[Client, Depends(get_llm_client)],
     db: Annotated[object, Depends(get_db)],
     settings: Annotated[dict, Depends(get_settings)],
+    user: Annotated[dict, Depends(verify_api_key)],
 ):
     """Generate an AI response asynchronously."""
 
@@ -93,6 +103,25 @@ async def chat(
             status_code=413,
             detail="Message is too long",
         )
+
+    try:
+        response = await client.aio.models.generate_content(
+            model=settings["model"],
+            contents=request.message,
+        )
+
+        return {
+            "message": request.message,
+            "response": response.text,
+            "model": settings["model"],
+            "user": user["username"],
+        }
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini service is temporarily unavailable",
+        ) from exc
 
     try:
         response = await client.aio.models.generate_content(

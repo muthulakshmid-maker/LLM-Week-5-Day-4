@@ -1,52 +1,77 @@
-from types import SimpleNamespace
-
-from fastapi.testclient import TestClient
-
-from llm_client import get_llm_client
-from main import app
+from config import USER1_API_KEY
 
 
-# Create a fake asynchronous Gemini client.
-class FakeModels:
-    async def generate_content(self, model, contents):
-        return SimpleNamespace(text=f"Fake Gemini response to: {contents}")
+def test_health_endpoint(client):
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "healthy"}
 
 
-class FakeAio:
-    def __init__(self):
-        self.models = FakeModels()
+def test_missing_api_key(client):
+    response = client.get("/sessions/session123")
+
+    assert response.status_code == 401
 
 
-class FakeClient:
-    def __init__(self):
-        self.aio = FakeAio()
+def test_invalid_api_key(client):
+    response = client.get(
+        "/sessions/session123",
+        headers={"x-api-key": "wrong-key"},
+    )
+
+    assert response.status_code == 403
 
 
-# Override the real Gemini dependency.
-def override_llm_client():
-    return FakeClient()
+def test_valid_api_key(client):
+    response = client.get(
+        "/sessions/session123",
+        headers={"x-api-key": USER1_API_KEY},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["authenticated_user"] == "Arun"
 
 
-app.dependency_overrides[get_llm_client] = override_llm_client
+def test_invalid_session(client):
+    response = client.get(
+        "/sessions/unknown-session",
+        headers={"x-api-key": USER1_API_KEY},
+    )
 
-client = TestClient(app)
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Session not found"
 
 
-def test_chat_with_fake_client():
+def test_chat_success(client):
     response = client.post(
         "/chat",
+        headers={"x-api-key": USER1_API_KEY},
         json={"message": "Hello Gemini"},
     )
 
     assert response.status_code == 200
 
     data = response.json()
-
     assert data["message"] == "Hello Gemini"
     assert data["response"] == "Fake Gemini response to: Hello Gemini"
     assert data["model"] == "gemini-3.5-flash-lite"
+    assert data["user"] == "Arun"
 
 
-# Remove dependency overrides after testing.
-def teardown_module():
-    app.dependency_overrides.clear()
+def test_chat_message_too_long(client):
+    response = client.post(
+        "/chat",
+        headers={"x-api-key": USER1_API_KEY},
+        json={"message": "A" * 1001},
+    )
+
+    assert response.status_code == 413
+
+
+def test_error_handler(client):
+    response = client.get("/this-route-does-not-exist")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("application/json")
+    assert "detail" in response.json()
